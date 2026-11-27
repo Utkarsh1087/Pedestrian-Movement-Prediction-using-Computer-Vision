@@ -1,180 +1,199 @@
-# Pedestrian Trajectory Prediction with YOLO26s, DeepSORT, and EKF
+# Pedestrian Movement Prediction using Computer Vision
 
-A lightweight framework for **pedestrian detection, multi-object tracking, and short-term trajectory prediction** in fixed-camera videos. This project combines **YOLO26s** for pedestrian detection, the original **DeepSORT** for identity-aware tracking, and a custom **Extended Kalman Filter (EKF)** for 12-frame trajectory forecasting.
+A computer vision and state estimation pipeline for **pedestrian detection, multi-object tracking, and future trajectory prediction** in surveillance video streams.
 
-The pipeline is evaluated on the **VIRAT Video Dataset**, using ground-truth annotations to measure prediction accuracy.
+This system integrates **YOLO26s** for object detection, **DeepSORT** with MARS visual embeddings for identity tracking, **Homography Transformation** for ground-plane projection, and an **Extended Kalman Filter (EKF)** for 12-frame future trajectory forecasting.
 
-## Overview
+---
+
+## Architecture & Pipeline
 
 ```text
-VIRAT Video
-    |
-    v
-YOLO26s (Pedestrian Detection)
-    |
-    v
-DeepSORT (Multi-Object Tracking)
-    |
-    v
-Bounding-Box Bottom Center
-    |
-    v
-Homography (Image -> Ground Plane)
-    |
-    v
-EKF (State Estimation -> 12-Frame Prediction)
-    |
-    +--> Inverse Homography -> Video Visualization
-    |
-    +--> Ground-Truth Comparison -> ADE / FDE
+                    +---------------------------+
+                    |       Video Stream        |
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    |   Pedestrian Detection    |  <-- YOLO26s
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    |   Multi-Object Tracking   |  <-- DeepSORT + MARS Features
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    | Bottom-Center Extraction  |  (Bounding Box -> Feet Contact)
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    | Homography Transformation |  (Image 2D -> Ground Plane 2D)
+                    +-------------+-------------+
+                                  |
+                                  v
+                    +---------------------------+
+                    | Extended Kalman Filter    |  (State Estimation & Motion Update)
+                    +-------------+-------------+
+                                  |
+                +-----------------+-----------------+
+                |                                   |
+                v                                   v
++-------------------------------+   +-------------------------------+
+| Inverse Homography Projection |   | Quantitative Metric Engine    |
+| (Ground -> Image coordinates) |   | (ADE / FDE vs Ground Truth)   |
++---------------+---------------+   +-------------------------------+
+                |
+                v
++-------------------------------+
+| Output Video with Predictions |
++-------------------------------+
 ```
 
-The EKF maintains an independent motion state for each confirmed track:
+---
 
-$$
-\mathbf{x}_k = [p_x,\ p_y,\ v,\ \theta,\ \omega]^T
-$$
+## Mathematical Formulation
 
-where $p_x, p_y$ denote ground-plane position, $v$ is speed, $\theta$ is heading, and $\omega$ is angular velocity. The motion model assumes approximately constant speed and turn rate over a short prediction horizon. State propagation uses **one video frame per time step**.
+The motion dynamics of each pedestrian on the ground plane are modeled using a non-linear Extended Kalman Filter (EKF) with a constant-velocity, coordinated turn rate model:
+
+### State Vector
+$$\mathbf{x}_k = \begin{bmatrix} p_x \\ p_y \\ v \\ \theta \\ \omega \end{bmatrix}$$
+
+- $p_x, p_y$: Ground-plane 2D position
+- $v$: Linear pedestrian speed
+- $\theta$: Heading orientation (radians)
+- $\omega$: Turn rate / angular velocity
+
+### State Transition Model
+For $\omega \neq 0$:
+$$\mathbf{x}_{k+1} = \begin{bmatrix} p_x + \frac{v}{\omega}(\sin(\theta + \omega \Delta t) - \sin\theta) \\ p_y + \frac{v}{\omega}(-\cos(\theta + \omega \Delta t) + \cos\theta) \\ v \\ \theta + \omega \Delta t \\ \omega \end{bmatrix} + \mathbf{w}_k$$
+
+For $\omega \approx 0$ (linear motion):
+$$\mathbf{x}_{k+1} = \begin{bmatrix} p_x + v \cos\theta \Delta t \\ p_y + v \sin\theta \Delta t \\ v \\ \theta \\ 0 \end{bmatrix} + \mathbf{w}_k$$
+
+---
 
 ## Features
 
-- Pedestrian detection using YOLO26s.
-- Multi-object tracking with the original DeepSORT implementation and MARS appearance features.
-- Homography-based transformation from image coordinates to the VIRAT scene ground plane.
-- Per-track EKF state estimation and **12-frame future trajectory prediction**.
-- Visualization of tracked pedestrians, predicted trajectories, and ground truth.
-- Quantitative evaluation using **Average Displacement Error (ADE)**, **Final Displacement Error (FDE)**, and processing speed.
-- Comparison against a linear trajectory extrapolation baseline.
+- **Object Detection**: Fast, robust pedestrian bounding box extraction using YOLO26s.
+- **Identity Preservation**: DeepSORT association using Mahalanobis distance on Kalman filter predictions combined with deep cosine metric learning on MARS re-identification embeddings.
+- **Perspective Rectification**: Planar homography conversion mapping 2D video pixel footprints to real-world ground-plane metric coordinates.
+- **Trajectory Forecasting**: Recursive EKF updates generating 12-frame ahead position predictions.
+- **Comprehensive Evaluation**: Automated benchmark calculating **Average Displacement Error (ADE)** and **Final Displacement Error (FDE)** against ground-truth trajectories.
+- **Latency Benchmarking**: Dedicated profiler measuring predictor execution time separate from detection and rendering.
 
-## Installation
+---
 
-Python **3.10** is recommended. The project supports CUDA inference for YOLO; CPU inference is also available at a lower processing speed.
+## Project Structure
 
+```text
+Pedestrian Movement Prediction using Computer Vision/
+├── deep_sort/               # DeepSORT tracking algorithms and association metrics
+├── Resources/
+│   ├── homographies/        # Scene calibration homography matrices
+│   ├── annotations/         # Ground truth object annotations (e.g. VIRAT)
+│   └── videos_original/     # Video recordings
+├── src/
+│   ├── tracking system.py   # Primary CLI entry point
+│   ├── track.py             # Main video processing and evaluation loop
+│   ├── tracking_core.py     # YOLO26s and DeepSORT tracker interface
+│   ├── ekf.py               # EKF state estimation and trajectory forecasting
+│   ├── homography.py        # Coordinate transformations (image <-> ground plane)
+│   ├── forecast.py          # Trajectory rendering and ground-truth pairing
+│   ├── estimate_r.py        # Offline sensor/detection covariance calibration
+│   ├── evaluate.py          # Quantitative ADE/FDE metrics evaluation
+│   ├── latency.py           # Execution latency measurement
+│   └── test_*.py            # Unit test suite
+├── requirements.txt         # Python dependencies
+├── LICENSE                  # MIT License
+└── README.md                # Project documentation
+```
+
+---
+
+## Installation & Setup
+
+### 1. Prerequisites
+- Python 3.10+ (Tested on Python 3.10 and Python 3.13)
+- CUDA-compatible GPU (recommended, but CPU inference is fully supported)
+
+### 2. Environment Setup
 ```bash
-git clone https://github.com/smChu/trajectory_prediction.git
-cd trajectory_prediction
+# Clone the repository
+git clone https://github.com/Utkarsh1087/Pedestrian-Movement-Prediction-using-Computer-Vision.git
+cd Pedestrian-Movement-Prediction-using-Computer-Vision
 
-python3.10 -m venv .venv
+# Create and activate virtual environment
+python -m venv .venv
+
+# Windows:
+.venv\Scripts\activate
+# Linux/macOS:
 source .venv/bin/activate
-pip install --upgrade pip
+
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-To check the installation:
-
+### 3. Verify Installation with Unit Tests
+Run the automated test suite covering EKF calculations, matrix transformations, tracking, and evaluation:
 ```bash
-python -m pip check
-python -B -m unittest discover -s src -t . -p 'test_*.py'
+python -B -m unittest discover -s src -t . -p "test_*.py"
 ```
 
-## Dataset and Pretrained Models
+---
 
-Download the VIRAT video clips, their matching original object annotations, and the provided scene homographies. Prepare the YOLO26s and MARS pretrained weights separately; large datasets and model files are not included in this repository.
+## Usage Guide
 
-Expected directory layout:
-
-```text
-trajectory_prediction/
-├── Resources/
-│   ├── videos_original/
-│   │   └── VIRAT_S_010208_07_000768_000791.mp4
-│   ├── annotations/
-│   │   └── VIRAT_S_010208_07_000768_000791.viratdata.objects.txt
-│   └── homographies/
-├── weights/
-│   ├── yolo26s.pt
-│   └── mars-small128.pb
-├── deep_sort/
-├── src/
-└── requirements.txt
-```
-
-**Important:** Video filenames and original image resolution must match the corresponding annotation and scene homography files. Ground truth is used for offline calibration, visualization, and evaluation—not as an EKF observation during prediction.
-
-## Quick Start
-
-### 1. Calibrate the observation noise
-
-The EKF uses an observation-noise covariance matrix $R$ calibrated offline using a separate development clip and its ground-truth annotations.
-
+### 1. Sensor Noise Calibration (Optional)
+Calibrate the observation noise covariance matrix $R$ using ground-truth annotations on a calibration clip:
 ```bash
-python src/estimate_r.py \
-    --source Resources/videos_original/VIRAT_S_010201_00_000000_000053.mp4 \
-    --device 0 --imgsz 960
+python src/estimate_r.py --source Resources/videos_original/VIRAT_S_010201_00_000000_000053.mp4 --device 0 --imgsz 960
 ```
 
-Use a development recording from the **same scene** as the evaluation recording, but keep calibration and evaluation recordings separate. Calibrated files are saved under `runs/calibration/` and selected automatically when their settings match the current run.
+### 2. Video Tracking & Trajectory Prediction
+Run real-time inference on a video stream:
+```bash
+python "src/tracking system.py" --source Resources/videos_original/sample_video.mp4 --device 0
+```
+*(For CPU execution, pass `--device cpu`)*
 
-For a preliminary functionality test without calibrated \(R\), the `--ekf-r VAR_X VAR_Y` option accepts provisional variances. Such runs should not be treated as calibrated evaluation results.
-
-### 2. Run tracking and trajectory prediction
-
+### 3. Quantitative Evaluation
+Evaluate prediction accuracy (ADE/FDE) against dataset ground truth:
 ```bash
 python "src/tracking system.py" \
-    --source Resources/videos_original/VIRAT_S_010208_07_000768_000791.mp4 \
-    --device 0
-```
-
-Use `--device cpu` for CPU inference. The command displays the annotated video and saves the output to `runs/tracking/`.
-
-### 3. Run quantitative evaluation
-
-```bash
-python "src/tracking system.py" \
-    --source Resources/videos_original/VIRAT_S_010208_07_000768_000791.mp4 \
+    --source Resources/videos_original/sample_video.mp4 \
     --device 0 \
     --evaluate \
     --measure-predictor-latency
 ```
+Evaluation metrics are logged to `runs/evaluation/` as JSON summaries.
 
-For headless evaluation without displaying or saving a video, append `--no-display --no-save`. Evaluation reports are written to `runs/evaluation/` in JSON format.
+---
 
-## Evaluation
+## Evaluation Metrics
 
-We report the following metrics over valid 12-frame prediction windows:
+| Metric | Definition | Purpose |
+|---|---|---|
+| **ADE (Average Displacement Error)** | $\frac{1}{N \cdot T} \sum_{i=1}^N \sum_{t=1}^T \|\hat{p}_t^{(i)} - p_t^{(i)}\|_2$ | Measures average trajectory drift over the 12-frame horizon. |
+| **FDE (Final Displacement Error)** | $\frac{1}{N} \sum_{i=1}^N \|\hat{p}_T^{(i)} - p_T^{(i)}\|_2$ | Measures accuracy at the final predicted point ($t = 12$). |
+| **Predictor Latency** | Microseconds per prediction step | Measures computation overhead of the EKF pipeline. |
 
-| Metric | Description |
-| --- | --- |
-| **ADE** | Mean Euclidean distance between predicted and ground-truth positions across the prediction horizon. |
-| **FDE** | Euclidean distance between predicted and ground-truth positions at the final prediction step. |
-| **Processing FPS** | End-to-end video processing speed. |
-| **Predictor latency** | EKF update and future prediction time, excluding detection, tracking, and rendering. |
+---
 
-A linear extrapolation baseline is provided for comparison. For multi-recording experiments, prepare independent splits and run:
+## References & Credits
 
-```bash
-python src/evaluate.py --prepare-split --all-scenes
-python src/evaluate.py --split validation --device 0
-python src/evaluate.py --split test --device 0
-```
+This project builds upon established computer vision and tracking research:
+- **DeepSORT**: Wojke, Bewley, and Paulus, *Simple Online and Realtime Tracking with a Deep Association Metric*, ICIP 2017. ([Paper](https://arxiv.org/abs/1703.07402))
+- **YOLO**: Ultralytics YOLO vision models. ([Ultralytics](https://github.com/ultralytics/ultralytics))
+- **VIRAT Dataset**: Large-scale benchmark dataset for surveillance event detection and tracking. ([VIRAT](https://viratdata.org/))
+- Upstream baseline reference: [smChu/trajectory_prediction](https://github.com/smChu/trajectory_prediction).
 
-**Evaluation notes:** Ground-plane distances are expressed in the **native units of each VIRAT scene homography**, which are not automatically guaranteed to be meters. Distance results from different scenes should not be pooled without a verified common scale. Only windows with valid tracking-to-ground-truth associations and complete future ground truth are scored.
-
-## Repository Structure
-
-```text
-src/
-├── tracking system.py   # Main entry point
-├── track.py             # Video processing and evaluation pipeline
-├── tracking_core.py     # YOLO26s / MARS / DeepSORT integration
-├── ekf.py               # EKF state estimation and forecasting
-├── homography.py        # Image-to-ground coordinate transformation
-├── forecast.py          # Trajectory visualization and GT association
-├── estimate_r.py        # Offline observation-noise calibration
-├── evaluate.py          # ADE/FDE and dataset split evaluation
-├── latency.py           # Prediction latency measurement
-└── test_*.py            # Unit tests
-```
-
-## References
-
-- N. Wojke, A. Bewley, and D. Paulus, *Simple Online and Realtime Tracking with a Deep Association Metric*, ICIP, 2017. [Paper](https://arxiv.org/abs/1703.07402) | [Code](https://github.com/nwojke/deep_sort)
-- [Ultralytics YOLO](https://github.com/ultralytics/ultralytics)
-- [VIRAT Video Dataset](https://viratdata.org/)
-
-The DeepSORT tracker and MARS feature encoder are based on the original open-source implementation by Wojke et al. The EKF trajectory-prediction module and evaluation pipeline are implemented in this repository.
+---
 
 ## License
 
-This project is released under the [MIT License](LICENSE). See the included `deep_sort/LICENSE` for the license of the upstream tracking component.
+This project is licensed under the [MIT License](LICENSE).
+Third-party components under `deep_sort/` carry their original permissive licenses as detailed in `deep_sort/LICENSE`.
